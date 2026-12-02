@@ -220,3 +220,106 @@ def permutation_test_median(data, category_column, reference_group, tested_param
         significance.to_csv(output_path, index=False, encoding='utf-8')
 
     return significance
+
+
+# ordinal logistic regression, comparing each solvent control cells to inhibitor-exposed cells in one timepoint (2 categories)
+# based on agg. counts per cell categories
+# returns p-value
+def ordinal_log_regression(data, category_column, selected_timepoint, timepoint_column, reference_category, **kwargs):
+    # check the inputs
+    if not isinstance(data, pd.DataFrame):
+        raise TypeError('Input data must be a pandas DataFrame.')
+    if not isinstance(category_column, str):
+        raise TypeError('category_column must be a string.')
+    if category_column not in data.columns:
+        raise ValueError(f'Column "{category_column}" not found in DataFrame.')
+    if not isinstance(timepoint_column, str):
+        raise TypeError('timepoint_column must be a string.')
+    if timepoint_column not in data.columns:
+        raise ValueError(f'Column "{timepoint_column}" not found in DataFrame.')
+    if not isinstance(selected_timepoint, (int, float)):
+        raise TypeError('selected_timepoint must be a number.')
+    if selected_timepoint not in data[timepoint_column].unique():
+        raise ValueError(f'Reference timepoint "{selected_timepoint}" not found in "{timepoint_column}".')
+
+    # select necessary columns
+    # chck the columns
+    required_columns = {'inhibitor_abbreviation', 'timepoint_minutes', 'number_of_foci'}
+    missing_columns = required_columns - set(data.columns)
+    if missing_columns:
+        raise ValueError(f"Input dataset is missing required columns: {sorted(missing_columns)}")
+    data = data.loc[:, list(required_columns)]
+
+    # import lib
+    from statsmodels.miscmodels.ordinal_model import OrderedModel
+
+    # filter down to seleted timepoints
+    data = data.loc[(data.timepoint_minutes == selected_timepoint)]
+
+    # remove decimal point from timepoint_minutes
+    data = data.astype({'timepoint_minutes': 'int32',
+                        'number_of_foci': 'int32'})
+
+    # add category label
+    data = data.assign(category_label=data.apply(lambda x: f"As(III)" if x[
+                                                                             category_column] == '-' else f"As(III) + {(data.loc[data[category_column] != '-', category_column].unique()[0])[0].upper()}{(data.loc[data[category_column] != '-', category_column].unique()[0])[1:-1].lower()}{(data.loc[data[category_column] != '-', category_column].unique()[0])[-1].upper()} ",
+                                                 axis=1))
+    if not isinstance(reference_category, str):
+        raise TypeError('reference_category must be a string.')
+    if reference_category not in data['category_label'].unique():
+        raise ValueError(f'Reference category "{reference_category}" not found in "{category_column}".')
+
+    # filter by a desired agg. count range (1-6 incl.)
+    data = data.loc[(data.number_of_foci > 0) &
+                    (data.number_of_foci <= kwargs.get('max_agg_count', 6))]
+
+    # removing unnecessary columns
+    data = data.loc[:, ['category_label', 'number_of_foci']]
+
+    # iterate over non-reference categories and get the p value
+    export = pd.DataFrame()
+    p_round = kwargs.get('p_round', 4)
+    if not isinstance(p_round, (int, float)):
+        raise TypeError('p_round must be a number.')
+    for category in data.loc[data.category_label != reference_category, 'category_label'].unique():
+        data = data.loc[data.category_label.isin([reference_category, category])]
+
+        # defining the model
+        model = OrderedModel(data['number_of_foci'],
+                             pd.get_dummies(data['category_label'], drop_first=True),  # stages as dummy variables
+                             distr='logit')
+
+        # fitting the model
+        res = model.fit(method='bfgs')
+
+        # outputs
+        p_values = pd.DataFrame(res.pvalues).iloc[:3, :]
+        coeff = pd.DataFrame(res.params).iloc[:3, :]
+
+        outputs = coeff.merge(p_values, how='left', left_index=True, right_index=True)
+        outputs.columns = ['coefficient', 'p_value']
+        outputs = outputs.assign(coefficient=round(outputs.coefficient, 4),
+                                 p_value=round(outputs.p_value, p_round),
+                                 significance=np.where(outputs.p_value < 0.001, '***',
+                                                       np.where(outputs.p_value < 0.01, '**',
+                                                                np.where(outputs.p_value < 0.05, '*', ''))))
+        outputs = outputs.loc[outputs.index == category]
+        export = pd.concat([export, outputs])
+
+    ##export (avod re-runs of the OLR test function)
+    if kwargs.get('export', False):
+        from pathlib import Path
+
+        path = kwargs.get('path')
+
+        if not path:
+            raise ValueError("Export path must be provided.")
+
+        output_path = Path(path)
+
+        if not output_path.parent.exists():
+            raise FileNotFoundError(f"Directory does not exist: {output_path.parent}")
+
+        export.to_csv(output_path, index=False, encoding='utf-8')
+
+    return export
