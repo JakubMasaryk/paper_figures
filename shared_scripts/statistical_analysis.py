@@ -320,6 +320,6 @@ def ordinal_log_regression(data, category_column, selected_timepoint, timepoint_
         if not output_path.parent.exists():
             raise FileNotFoundError(f"Directory does not exist: {output_path.parent}")
 
-        export.to_csv(output_path, index=True, encoding='utf-8')
+        export.reset_index().to_csv(output_path, index=True, encoding='utf-8')
 
-    return export
+    return export.reset_index()
